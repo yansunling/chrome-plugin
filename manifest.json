@@ -45,6 +45,18 @@
             "run_at": "document_end"
         }
     ],
+    "web_accessible_resources": [
+        {
+            "resources": [
+                "js/mock-min.js",
+                "content/inject-form.js"
+            ],
+            "matches": [
+                "http://*/*",
+                "https://*/*"
+            ]
+        }
+    ],
     "commands": {
         "myCommand": {
             "suggested_key": {
