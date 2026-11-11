@@ -223,7 +223,8 @@ setTimeout(function () {
         $("#password").val("1234");
         $("#passcode").val("5308");
         $("input[name='submit']").click();
-    }else if(url.indexOf('/task/')>0||url.indexOf('/gms/')>0||url.indexOf('/dts/')>0||url.indexOf('http://localhost/tmsp/')>0||url.indexOf('http://localhost/bmsp/')>0) {
+    }else if(url.indexOf('/task/')>0||url.indexOf('/gms/')>0||url.indexOf('/dts/')>0
+        ||url.indexOf('http://localhost/tmsp/')>0||url.indexOf('/bmsp/')>0) {
         document.cookie = "cip_c_c_c_=a+fTVzkV0fg=";
         $("#username").val("T1113");
         $("#password").val("0834");
