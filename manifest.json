@@ -35,6 +35,7 @@
             "js": [
                 "js/jquery.min.js",
                 "content/main.js",
+                "content/input-history.js",
                 "js/crypto-js.js",
                 "js/mock-min.js"
             ],

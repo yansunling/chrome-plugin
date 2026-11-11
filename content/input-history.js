@@ -1,0 +1,275 @@
+(function () {
+    const inputTypes = new Set(["text", "search", "email", "tel", "url", "number", "password"]);
+    const pending = new Map();
+    const composing = new WeakSet();
+    let panelHost = null;
+    let panelTarget = null;
+    let requestVersion = 0;
+
+    function isSupported(element) {
+        return (element instanceof HTMLTextAreaElement ||
+            (element instanceof HTMLInputElement && inputTypes.has(element.type))) &&
+            !element.disabled && !element.readOnly;
+    }
+
+    function fieldKey(element) {
+        const form = element.form;
+        const formKey = form ? (form.id || form.getAttribute("name") ||
+            "form-" + Array.from(document.forms).indexOf(form)) : "page";
+        const identity = element.getAttribute("name") || element.id ||
+            element.getAttribute("aria-label") || element.getAttribute("placeholder");
+        const signature = element.tagName + ":" + (element.type || "textarea") + ":" + (identity || "");
+        // 相同名称的重复输入框按顺序区分；兼容 EasyUI 生成的无名称 textbox。
+        const peers = Array.from((form || document).querySelectorAll("input, textarea")).filter(function (item) {
+            const itemIdentity = item.getAttribute("name") || item.id ||
+                item.getAttribute("aria-label") || item.getAttribute("placeholder");
+            return item.form === form && item.tagName + ":" + (item.type || "textarea") + ":" +
+                (itemIdentity || "") === signature;
+        });
+        // 不把查询参数纳入页面标识，避免同一页面更换查询条件后找不到历史。
+        return JSON.stringify([location.pathname, location.hash.split("?")[0], formKey, signature,
+            peers.indexOf(element)]);
+    }
+
+    async function historyRequest(action, key, value) {
+        try {
+            return await chrome.runtime.sendMessage({ type: "inputHistory", action: action, key: key, value: value });
+        } catch (error) {
+            // 扩展重新加载后旧页面上下文会失效，不影响页面本身输入。
+            console.warn("输入历史暂不可用，请刷新网页：", error.message);
+            return { ok: false };
+        }
+    }
+
+    function commit(element) {
+        const record = pending.get(element);
+        if (!record) {
+            return;
+        }
+        clearTimeout(record.timer);
+        pending.delete(element);
+        historyRequest("save", record.key, record.value);
+    }
+
+    function remember(element) {
+        if (!isSupported(element)) {
+            return;
+        }
+        const previous = pending.get(element);
+        if (previous) {
+            clearTimeout(previous.timer);
+        }
+        // 保存事件发生时的页面、字段和值，防止路由切换或表单重置后串记录。
+        pending.set(element, { key: fieldKey(element), value: element.value,
+            timer: setTimeout(function () { commit(element); }, 1000) });
+    }
+
+    function closePanel() {
+        requestVersion++;
+        if (panelHost) {
+            panelHost.remove();
+        }
+        panelHost = null;
+        panelTarget = null;
+    }
+
+    function fillValue(element, value) {
+        if (!isSupported(element) || !element.isConnected) {
+            closePanel();
+            return;
+        }
+        commit(element);
+        // 调用原生 setter，让 React 等受控输入框也能接收到值变化。
+        const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, value);
+        element.dispatchEvent(new Event("input", { bubbles: true }));
+        element.dispatchEvent(new Event("change", { bubbles: true }));
+        historyRequest("save", fieldKey(element), value);
+        closePanel();
+        element.focus();
+    }
+
+    function positionPanel() {
+        if (!panelHost || !panelTarget || !panelTarget.isConnected) {
+            closePanel();
+            return;
+        }
+        const rect = panelTarget.getBoundingClientRect();
+        const width = Math.min(Math.max(rect.width, 260), Math.max(0, innerWidth - 16));
+        panelHost.style.width = width + "px";
+        const height = panelHost.getBoundingClientRect().height;
+        panelHost.style.left = Math.max(8, Math.min(rect.left, innerWidth - width - 8)) + "px";
+        panelHost.style.top = Math.max(8, rect.bottom + height + 8 <= innerHeight ?
+            rect.bottom + 4 : Math.min(rect.top - height - 4, innerHeight - height - 8)) + "px";
+    }
+
+    async function showHistory(element) {
+        closePanel();
+        commit(element);
+        const version = requestVersion;
+        const key = fieldKey(element);
+        const result = await historyRequest("get", key);
+        if (version !== requestVersion || !element.isConnected || document.activeElement !== element ||
+            !isSupported(element) || fieldKey(element) !== key) {
+            return;
+        }
+        panelTarget = element;
+        panelHost = document.createElement("div");
+        panelHost.style.cssText = "all:initial;position:fixed!important;z-index:2147483647!important;display:block!important;";
+        // 用 Shadow DOM 隔离站点样式；历史文本仅用 textContent 渲染。
+        const shadow = panelHost.attachShadow({ mode: "closed" });
+        const style = document.createElement("style");
+        style.textContent = `
+            :host { color-scheme: light; }
+            .panel { box-sizing:border-box; background:#fff; color:#222; border:1px solid #d9d9d9;
+                border-radius:6px; box-shadow:0 4px 16px #0003; font:13px/1.5 system-ui,sans-serif; }
+            .header { display:flex; align-items:center; justify-content:space-between; padding:8px 10px;
+                border-bottom:1px solid #eee; gap:12px; }
+            .list { max-height:min(240px,50vh); overflow:auto; }
+            button { font:inherit; cursor:pointer; }
+            .clear { background:transparent; color:#1677ff; border:0; padding:0; white-space:nowrap; }
+            .value { display:block; box-sizing:border-box; width:100%; text-align:left; border:0;
+                border-bottom:1px solid #f0f0f0; background:#fff; color:#222; padding:8px 10px;
+                white-space:pre-wrap; overflow-wrap:anywhere; max-height:100px; overflow:auto; }
+            .value:hover,.value:focus-visible { background:#e6f4ff; }
+            .empty { padding:12px 10px; color:#777; }
+        `;
+        const panel = document.createElement("div");
+        panel.className = "panel";
+        panel.setAttribute("role", "region");
+        panel.setAttribute("aria-label", "输入历史");
+        const header = document.createElement("div");
+        header.className = "header";
+        const title = document.createElement("span");
+        title.textContent = "输入历史（点击回填）";
+        header.appendChild(title);
+        const values = result.ok ? Array.from(new Set(result.values)) : [];
+        if (values.length) {
+            const clear = document.createElement("button");
+            clear.type = "button";
+            clear.className = "clear";
+            clear.textContent = "清空历史";
+            clear.addEventListener("click", async function () {
+                clear.disabled = true;
+                const cleared = await historyRequest("clear", key);
+                if (version !== requestVersion) {
+                    return;
+                }
+                if (cleared.ok) {
+                    closePanel();
+                } else {
+                    clear.disabled = false;
+                    clear.textContent = "清空失败，重试";
+                }
+            });
+            header.appendChild(clear);
+        }
+        panel.appendChild(header);
+        const list = document.createElement("div");
+        list.className = "list";
+        values.forEach(function (value) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "value";
+            button.textContent = value;
+            button.addEventListener("click", function () { fillValue(element, value); });
+            list.appendChild(button);
+        });
+        if (!values.length) {
+            const empty = document.createElement("div");
+            empty.className = "empty";
+            empty.textContent = result.ok ? "暂无历史，输入后自动记录" : "历史读取失败，请刷新网页重试";
+            list.appendChild(empty);
+        }
+        panel.appendChild(list);
+        shadow.append(style, panel);
+        // 点击历史项时保留原输入框焦点，避免 blur 提前触发表单校验。
+        panelHost.addEventListener("mousedown", function (event) { event.preventDefault(); });
+        document.documentElement.appendChild(panelHost);
+        positionPanel();
+    }
+
+    // 委托监听兼容异步创建的表单；只记录用户输入，避免现有自动填充产生测试数据历史。
+    document.addEventListener("paste", function (event) {
+        const element = event.target;
+        if (!event.isTrusted || !isSupported(element)) {
+            return;
+        }
+        closePanel();
+        const key = fieldKey(element);
+        // paste 发生在默认插入之前，下一轮读取实际结果，兼容页面自行处理粘贴。
+        setTimeout(function () {
+            if (element.isConnected && isSupported(element) && fieldKey(element) === key) {
+                remember(element);
+                commit(element);
+            }
+        }, 0);
+    }, true);
+    document.addEventListener("input", function (event) {
+        if (event.isTrusted && isSupported(event.target)) {
+            closePanel();
+            if (event.isComposing || composing.has(event.target)) {
+                return;
+            }
+            remember(event.target);
+        }
+    }, true);
+    document.addEventListener("compositionstart", function (event) {
+        if (event.isTrusted && isSupported(event.target)) {
+            composing.add(event.target);
+            const record = pending.get(event.target);
+            if (record) {
+                clearTimeout(record.timer);
+                pending.delete(event.target);
+            }
+        }
+    }, true);
+    document.addEventListener("compositionend", function (event) {
+        if (event.isTrusted && isSupported(event.target)) {
+            composing.delete(event.target);
+            remember(event.target);
+        }
+    }, true);
+    document.addEventListener("change", function (event) {
+        if (event.isTrusted) {
+            remember(event.target);
+            commit(event.target);
+        }
+    }, true);
+    document.addEventListener("blur", function (event) { commit(event.target); }, true);
+    document.addEventListener("dblclick", function (event) {
+        if (isSupported(event.target)) {
+            showHistory(event.target);
+        }
+    }, true);
+    document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") {
+            closePanel();
+        } else if (event.key === "Enter" && !event.isComposing) {
+            commit(event.target);
+        }
+    }, true);
+    document.addEventListener("pointerdown", function (event) {
+        if (event.target !== panelHost && event.target !== panelTarget) {
+            closePanel();
+        }
+    }, true);
+    document.addEventListener("focusin", function (event) {
+        if (event.target !== panelHost && event.target !== panelTarget) {
+            closePanel();
+        }
+    }, true);
+    function flushPending() {
+        pending.forEach(function (_, element) { commit(element); });
+    }
+    document.addEventListener("submit", flushPending, true);
+    window.addEventListener("pagehide", flushPending);
+    window.addEventListener("hashchange", closePanel);
+    window.addEventListener("popstate", closePanel);
+    window.addEventListener("resize", positionPanel);
+    document.addEventListener("scroll", function (event) {
+        if (event.target !== panelHost) {
+            closePanel();
+        }
+    }, true);
+})();
