@@ -15,7 +15,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         if (!sender.tab || !sender.url || typeof request.key !== "string" || request.key.length > 4000) {
             throw new Error("Invalid input history request");
         }
-        if (!["get", "save", "clear"].includes(request.action)) {
+        if (!["get", "save", "clear", "delete"].includes(request.action)) {
             throw new Error("Invalid input history action");
         }
         // 网站来源以浏览器提供的 sender 为准，不接受页面自报的来源。
@@ -38,6 +38,17 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             // 限制总容量，保留最近使用的 100 个字段，每个字段最多 10 条。
             entries.sort(function (a, b) { return b.updatedAt - a.updatedAt; });
             await chrome.storage.local.set({ [inputHistoryStorageKey]: entries.slice(0, 100) });
+        } else if (request.action === "delete") {
+            if (typeof request.value !== "string" || request.value.length > 1000) {
+                throw new Error("Invalid input history value");
+            }
+            if (entry) {
+                entry.values = entry.values.filter(function (value) { return value !== request.value; });
+                if (!entry.values.length) {
+                    entries = entries.filter(function (item) { return item.key !== key; });
+                }
+                await chrome.storage.local.set({ [inputHistoryStorageKey]: entries });
+            }
         } else if (request.action === "clear") {
             entries = entries.filter(function (item) { return item.key !== key; });
             await chrome.storage.local.set({ [inputHistoryStorageKey]: entries });

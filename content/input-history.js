@@ -2,6 +2,7 @@
     const inputTypes = new Set(["text", "search", "email", "tel", "url", "number", "password"]);
     const pending = new Map();
     const composing = new WeakSet();
+    const deletedValues = new WeakMap();
     let panelHost = null;
     let panelTarget = null;
     let requestVersion = 0;
@@ -53,6 +54,11 @@
 
     function remember(element) {
         if (!isSupported(element)) {
+            return;
+        }
+        // 删除后失焦产生的 change 不应把当前值重新写回；再次编辑才允许记录。
+        const deleted = deletedValues.get(element);
+        if (deleted && deleted.key === fieldKey(element) && deleted.value === element.value) {
             return;
         }
         const previous = pending.get(element);
@@ -128,8 +134,11 @@
             .list { max-height:min(240px,50vh); overflow:auto; }
             button { font:inherit; cursor:pointer; }
             .clear { background:transparent; color:#1677ff; border:0; padding:0; white-space:nowrap; }
-            .value { display:block; box-sizing:border-box; width:100%; text-align:left; border:0;
-                border-bottom:1px solid #f0f0f0; background:#fff; color:#222; padding:8px 10px;
+            .row { display:flex; align-items:center; border-bottom:1px solid #f0f0f0; }
+            .delete { flex:none; border:0; background:transparent; color:#cf1322; padding:8px;
+                white-space:nowrap; }
+            .value { display:block; box-sizing:border-box; flex:1; min-width:0; text-align:left; border:0;
+                background:#fff; color:#222; padding:8px 10px;
                 white-space:pre-wrap; overflow-wrap:anywhere; max-height:100px; overflow:auto; }
             .value:hover,.value:focus-visible { background:#e6f4ff; }
             .empty { padding:12px 10px; color:#777; }
@@ -156,6 +165,7 @@
                     return;
                 }
                 if (cleared.ok) {
+                    deletedValues.set(element, { key: key, value: element.value });
                     closePanel();
                 } else {
                     clear.disabled = false;
@@ -168,12 +178,50 @@
         const list = document.createElement("div");
         list.className = "list";
         values.forEach(function (value) {
+            const row = document.createElement("div");
+            row.className = "row";
             const button = document.createElement("button");
             button.type = "button";
             button.className = "value";
             button.textContent = value;
             button.addEventListener("click", function () { fillValue(element, value); });
-            list.appendChild(button);
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "delete";
+            remove.textContent = "删除";
+            remove.setAttribute("aria-label", "删除此条历史");
+            remove.addEventListener("click", async function (event) {
+                event.stopPropagation();
+                remove.disabled = true;
+                button.disabled = true;
+                const removed = await historyRequest("delete", key, value);
+                if (version !== requestVersion) {
+                    return;
+                }
+                if (!removed.ok) {
+                    remove.disabled = false;
+                    button.disabled = false;
+                    remove.textContent = "删除失败，重试";
+                    return;
+                }
+                if (element.value === value) {
+                    deletedValues.set(element, { key: key, value: value });
+                }
+                row.remove();
+                if (!list.childElementCount) {
+                    const clear = header.querySelector(".clear");
+                    if (clear) {
+                        clear.remove();
+                    }
+                    const empty = document.createElement("div");
+                    empty.className = "empty";
+                    empty.textContent = "暂无历史，输入后自动记录";
+                    list.appendChild(empty);
+                }
+                positionPanel();
+            });
+            row.append(button, remove);
+            list.appendChild(row);
         });
         if (!values.length) {
             const empty = document.createElement("div");
@@ -196,6 +244,7 @@
             return;
         }
         closePanel();
+        deletedValues.delete(element);
         const key = fieldKey(element);
         // paste 发生在默认插入之前，下一轮读取实际结果，兼容页面自行处理粘贴。
         setTimeout(function () {
@@ -208,6 +257,7 @@
     document.addEventListener("input", function (event) {
         if (event.isTrusted && isSupported(event.target)) {
             closePanel();
+            deletedValues.delete(event.target);
             if (event.isComposing || composing.has(event.target)) {
                 return;
             }
