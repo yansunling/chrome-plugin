@@ -153,6 +153,72 @@ function injectPageScript(frame, resourcePath, scriptId, onload) {
 
 
 
+(function autoLoginHeadlampUat() {
+    const origin = "http://k8s.uat.cj7a.com";
+    const tokenPath = "/c/main/token";
+    const podsUrl = origin + "/c/main/pods?namespace=tlwl-uat";
+    if (window.top !== window || location.origin !== origin) {
+        return;
+    }
+
+    const token = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImFOR3k3SFF1THhnemtkRmNCVG9ScnlEeXZfb0ZCeVlaOUhuZGVVbmxuMW8ifQ.eyJpc3MiOiJrdWJlcm5ldGVzL3NlcnZpY2VhY2NvdW50Iiwia3ViZXJuZXRlcy5pby9zZXJ2aWNlYWNjb3VudC9uYW1lc3BhY2UiOiJoZWFkbGFtcCIsImt1YmVybmV0ZXMuaW8vc2VydmljZWFjY291bnQvc2VjcmV0Lm5hbWUiOiJoZWFkbGFtcC1hZG1pbi10b2tlbiIsImt1YmVybmV0ZXMuaW8vc2VydmljZWFjY291bnQvc2VydmljZS1hY2NvdW50Lm5hbWUiOiJoZWFkbGFtcC1hZG1pbiIsImt1YmVybmV0ZXMuaW8vc2VydmljZWFjY291bnQvc2VydmljZS1hY2NvdW50LnVpZCI6IjgwMmZjMjhjLTJhYzctNDA3Yi1iNjc1LThhYTMzZDAzNTU3MCIsInN1YiI6InN5c3RlbTpzZXJ2aWNlYWNjb3VudDpoZWFkbGFtcDpoZWFkbGFtcC1hZG1pbiJ9.Ck4UpneE_vAWXH0uxRVHfGUWL68fi5yP8YkQ1LV_1rawrf3VtsOIPcIVRRTMiAwzfcR7jHE33MavG8RZWGhK77jUDYydI_QYFWzf_lU7S0eeEU2qZlB2b31pXWga0v6JjGWDD6nxM_bq0gRUJ4TZxLw2KRZdTh8XdZyoUmuKsFUaSb9p75ptj4irprcni80c74gwN-u04UzO-5z2qIipVYQfJ5YZvO5EayQiImlf7Cdis4eMxjUD-nN1xRpTaDwANGp4tUcrr_nHzcdG-QZR4WFIltiss7on633UcPNg2HWIg3W3sWAXSzcQcPYSghl7sV4-LrfHPNROKEZqSKYJPw";
+    let onTokenPage = false;
+    let submitted = false;
+    let formTimeout;
+    const observer = new MutationObserver(fillTokenForm);
+
+    function fillTokenForm() {
+        if (location.pathname !== tokenPath || submitted) {
+            return;
+        }
+        const input = document.querySelector('input#token[type="password"]');
+        const dialog = input?.closest('[role="dialog"]');
+        const button = Array.from(dialog?.querySelectorAll("button") || []).find(function (item) {
+            return ["验证", "Authenticate"].includes(item.textContent.trim());
+        });
+        if (!input || input.value || input.disabled || input.readOnly || !button || button.disabled) {
+            return;
+        }
+
+        // 用原生 setter 和 input 事件更新 Headlamp 的 React 表单状态。
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, token);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        submitted = true;
+        observer.disconnect();
+        clearTimeout(formTimeout);
+        button.click();
+    }
+
+    function onRouteChange(event) {
+        const path = location.pathname;
+        if (path !== tokenPath) {
+            observer.disconnect();
+            clearTimeout(formTimeout);
+            // Headlamp 验证成功后用 history.replace 返回集群页。
+            const shouldOpenPods = submitted && event?.navigationType === "replace" &&
+                (path === "/c/main" || path.startsWith("/c/main/")) && location.href !== podsUrl;
+            onTokenPage = false;
+            submitted = false;
+            if (shouldOpenPods) {
+                location.replace(podsUrl);
+            }
+            return;
+        }
+        if (!onTokenPage) {
+            onTokenPage = true;
+            observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+            formTimeout = setTimeout(function () {
+                observer.disconnect();
+                console.warn("Headlamp 自动登录未找到可用的令牌表单");
+            }, 15000);
+            fillTokenForm();
+        }
+    }
+
+    window.navigation?.addEventListener("currententrychange", onRouteChange);
+    onRouteChange();
+})();
+
 setTimeout(function () {
     let url=window.location.href;
     if(url.indexOf("https://k8s.test.tuolong56.com/#/login")>=0){
