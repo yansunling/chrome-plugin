@@ -15,7 +15,7 @@
             !element.disabled && !element.readOnly;
     }
 
-    function canSuggestHistory(element) {
+    function canPauseNativeAutocomplete(element) {
         if (!isSupported(element)) {
             return false;
         }
@@ -183,31 +183,21 @@
         panelHost.style.top = Math.max(margin, Math.min(panelTop, innerHeight - height - margin)) + "px";
     }
 
-    async function showHistory(element, suggest = false) {
+    async function showHistory(element) {
         closePanel();
         const version = requestVersion;
         const key = fieldKey(element);
-        const prefix = suggest ? element.value.trim().toLowerCase() : "";
-        if (!suggest) {
-            // 手动打开完整历史时先结束当前编辑，再从后台读取。
-            await commit(element);
-            if (version !== requestVersion) {
-                return;
-            }
+        // 双击打开完整历史时先保存本轮输入，再读取列表。
+        await commit(element);
+        if (version !== requestVersion) {
+            return;
         }
         const result = await historyRequest("get", key);
         if (version !== requestVersion || !element.isConnected || document.activeElement !== element ||
-            !isSupported(element) || (suggest && !canSuggestHistory(element)) || fieldKey(element) !== key) {
+            !isSupported(element) || fieldKey(element) !== key) {
             return;
         }
-        const values = result.ok ? Array.from(new Set(result.values)).filter(function (value) {
-            // 自动建议按前缀筛选，当前已输入的完整内容无需再回填。
-            const normalized = value.toLowerCase();
-            return !prefix || (normalized !== prefix && normalized.startsWith(prefix));
-        }) : [];
-        if (suggest && result.ok && !values.length) {
-            return;
-        }
+        const values = result.ok ? Array.from(new Set(result.values)) : [];
         panelTarget = element;
         panelHost = document.createElement("div");
         panelHost.style.cssText = "all:initial;position:fixed!important;z-index:2147483647!important;display:block!important;";
@@ -339,9 +329,6 @@
             if (element.isConnected && isSupported(element) && fieldKey(element) === key) {
                 remember(element);
                 commit(element);
-                if (document.activeElement === element && canSuggestHistory(element)) {
-                    showHistory(element, true);
-                }
             }
         }, 0);
     }, true);
@@ -353,9 +340,6 @@
                 return;
             }
             remember(event.target);
-            if (canSuggestHistory(event.target)) {
-                showHistory(event.target, true);
-            }
         }
     }, true);
     document.addEventListener("compositionstart", function (event) {
@@ -367,9 +351,6 @@
         if (event.isTrusted && isSupported(event.target)) {
             composing.delete(event.target);
             remember(event.target);
-            if (canSuggestHistory(event.target)) {
-                showHistory(event.target, true);
-            }
         }
     }, true);
     document.addEventListener("change", function (event) {
@@ -379,7 +360,7 @@
         }
     }, true);
     document.addEventListener("focus", function (event) {
-        if (canSuggestHistory(event.target)) {
+        if (canPauseNativeAutocomplete(event.target)) {
             pauseNativeAutocomplete(event.target);
         }
     }, true);
@@ -408,9 +389,7 @@
         }
     }, true);
     document.addEventListener("focusin", function (event) {
-        if (canSuggestHistory(event.target)) {
-            showHistory(event.target, true);
-        } else if (event.target !== panelHost && event.target !== panelTarget) {
+        if (event.target !== panelHost && event.target !== panelTarget) {
             closePanel();
         }
     }, true);
