@@ -15,45 +15,73 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         if (!sender.tab || !sender.url || typeof request.key !== "string" || request.key.length > 4000) {
             throw new Error("Invalid input history request");
         }
-        if (!["get", "save", "clear", "delete"].includes(request.action)) {
+        const { action, value, editId } = request;
+        if (!["get", "save", "update", "finish", "clear", "delete"].includes(action)) {
             throw new Error("Invalid input history action");
+        }
+        if (["update", "finish"].includes(action) && (typeof editId !== "string" || editId.length > 80 || !editId)) {
+            throw new Error("Invalid input history edit ID");
         }
         // 网站来源以浏览器提供的 sender 为准，不接受页面自报的来源。
         const key = JSON.stringify([new URL(sender.url).origin, request.key]);
         const stored = await chrome.storage.local.get(inputHistoryStorageKey);
         let entries = stored[inputHistoryStorageKey] || [];
-        let entry = entries.find(function (item) { return item.key === key; });
-        if (request.action === "save") {
-            if (typeof request.value !== "string" || !request.value.trim() || request.value.length > 1000) {
+        const entry = entries.find(function (item) { return item.key === key; });
+        // 旧版存的是字符串数组，首次修改该字段时再转换，已有历史仍然可读。
+        let records = entry ? (entry.records || entry.values.map(function (value) { return { value }; })) : [];
+        if (action === "get") {
+            sendResponse({ ok: true, values: Array.from(new Set(records.map(function (item) {
+                return item.value;
+            }))).slice(0, 10) });
+            return;
+        }
+        if (action === "save" || action === "update") {
+            if (typeof value !== "string" || !value.trim() || value.length > 1000) {
                 sendResponse({ ok: true });
                 return;
             }
-            if (!entry) {
-                entry = { key: key, values: [], updatedAt: 0 };
-                entries.push(entry);
+            if (action === "update") {
+                records = [{ value, editId }].concat(records.filter(function (item) { return item.editId !== editId; }));
+            } else {
+                records = [{ value }].concat(records);
             }
-            // 按完整原文去重，保留最近一次使用顺序，不改动密码中的空格等字符。
-            entry.values = Array.from(new Set([request.value].concat(entry.values))).slice(0, 10);
-            entry.updatedAt = Date.now();
-            // 限制总容量，保留最近使用的 100 个字段，每个字段最多 10 条。
-            entries.sort(function (a, b) { return b.updatedAt - a.updatedAt; });
-            await chrome.storage.local.set({ [inputHistoryStorageKey]: entries.slice(0, 100) });
-        } else if (request.action === "delete") {
-            if (typeof request.value !== "string" || request.value.length > 1000) {
+        } else if (action === "finish") {
+            const record = records.find(function (item) { return item.editId === editId; });
+            if (!record) {
+                // 用户删除历史后，迟到的结束请求不能恢复被删的内容。
+                sendResponse({ ok: true });
+                return;
+            }
+            delete record.editId;
+        } else if (action === "delete") {
+            if (typeof value !== "string" || value.length > 1000) {
                 throw new Error("Invalid input history value");
             }
-            if (entry) {
-                entry.values = entry.values.filter(function (value) { return value !== request.value; });
-                if (!entry.values.length) {
-                    entries = entries.filter(function (item) { return item.key !== key; });
-                }
-                await chrome.storage.local.set({ [inputHistoryStorageKey]: entries });
-            }
-        } else if (request.action === "clear") {
-            entries = entries.filter(function (item) { return item.key !== key; });
-            await chrome.storage.local.set({ [inputHistoryStorageKey]: entries });
+            records = records.filter(function (item) { return item.value !== value; });
+        } else {
+            records = [];
         }
-        sendResponse({ ok: true, values: request.action === "get" && entry ? Array.from(new Set(entry.values)) : [] });
+        // 编辑中的值独立保留，避免输入过程中的中间值挤掉已完成的历史。
+        let editCount = 0;
+        const savedValues = new Set();
+        records = records.filter(function (item) {
+            if (item.editId) {
+                return ++editCount <= 10;
+            }
+            if (savedValues.size >= 10 || savedValues.has(item.value)) {
+                return false;
+            }
+            savedValues.add(item.value);
+            return true;
+        });
+        entries = entries.filter(function (item) { return item.key !== key; });
+        if (records.length) {
+            const updatedAt = action === "update" || action === "save" ? Date.now() : entry.updatedAt;
+            entries.push({ key, records, updatedAt });
+            entries.sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+        }
+        await chrome.storage.local.set({ [inputHistoryStorageKey]: entries.slice(0, 100) });
+        sendResponse({ ok: true });
     }).catch(function (error) {
         console.warn("输入历史操作失败：", error.message);
         sendResponse({ ok: false });
