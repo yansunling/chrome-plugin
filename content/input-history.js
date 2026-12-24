@@ -4,6 +4,7 @@
     const composing = new WeakSet();
     const passwordFields = new WeakSet();
     const deletedValues = new WeakMap();
+    const nativeAutocomplete = new WeakMap();
     let panelHost = null;
     let panelTarget = null;
     let requestVersion = 0;
@@ -28,6 +29,31 @@
             !/(?:^|\s)(?:current-password|new-password|one-time-code|cc-[\w-]+)(?=\s|$)/i.test(autocomplete) &&
             !element.hasAttribute("list") && element.getAttribute("role") !== "combobox" &&
             (!ariaAutocomplete || ariaAutocomplete === "none");
+    }
+
+    function pauseNativeAutocomplete(element) {
+        const value = element.getAttribute("autocomplete");
+        // 只在普通字段聚焦期间关闭 Chrome 的表单历史，保留网页声明的专用自动填充。
+        if (value === null || /^(?:on)?$/i.test(value.trim())) {
+            nativeAutocomplete.set(element, value);
+            element.setAttribute("autocomplete", "off");
+        }
+    }
+
+    function restoreNativeAutocomplete(element) {
+        if (!nativeAutocomplete.has(element)) {
+            return;
+        }
+        const value = nativeAutocomplete.get(element);
+        nativeAutocomplete.delete(element);
+        if (element.getAttribute("autocomplete") !== "off") {
+            return;
+        }
+        if (value === null) {
+            element.removeAttribute("autocomplete");
+        } else {
+            element.setAttribute("autocomplete", value);
+        }
     }
 
     function stableId(element) {
@@ -146,29 +172,15 @@
             return;
         }
         const rect = panelTarget.getBoundingClientRect();
-        const gap = 8;
-        const width = Math.min(Math.max(rect.width, 260), Math.max(0, innerWidth - gap * 2));
+        const margin = 8;
+        const gap = 4;
+        const width = Math.min(Math.max(rect.width, 220), Math.max(0, innerWidth - margin * 2));
         panelHost.style.width = width + "px";
         const height = panelHost.getBoundingClientRect().height;
-        const maxLeft = innerWidth - width - gap;
-        const maxTop = innerHeight - height - gap;
-        // 原生下拉无法从页面读取尺寸，侧边定位时为输入框下方预留一列。
-        const reservedLeft = Math.max(gap, Math.min(rect.left, maxLeft));
-        const right = reservedLeft + width + gap;
-        const left = reservedLeft - width - gap;
-        let panelLeft = reservedLeft;
-        let panelTop = rect.top - height - gap;
-        if (right <= maxLeft) {
-            panelLeft = right;
-            panelTop = rect.top;
-        } else if (left >= gap) {
-            panelLeft = left;
-            panelTop = rect.top;
-        } else if (panelTop < gap) {
-            panelTop = rect.bottom + gap;
-        }
-        panelHost.style.left = panelLeft + "px";
-        panelHost.style.top = Math.max(gap, Math.min(panelTop, maxTop)) + "px";
+        const panelTop = rect.bottom + gap + height <= innerHeight - margin ?
+            rect.bottom + gap : rect.top - height - gap;
+        panelHost.style.left = Math.max(margin, Math.min(rect.left, innerWidth - width - margin)) + "px";
+        panelHost.style.top = Math.max(margin, Math.min(panelTop, innerHeight - height - margin)) + "px";
     }
 
     async function showHistory(element, suggest = false) {
@@ -366,7 +378,13 @@
             commit(event.target);
         }
     }, true);
+    document.addEventListener("focus", function (event) {
+        if (canSuggestHistory(event.target)) {
+            pauseNativeAutocomplete(event.target);
+        }
+    }, true);
     document.addEventListener("blur", function (event) {
+        restoreNativeAutocomplete(event.target);
         commit(event.target);
         if (event.target === panelTarget) {
             closePanel();
